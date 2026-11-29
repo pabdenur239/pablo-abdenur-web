@@ -1,3 +1,18 @@
 {
-  "documentos": []
+  "documentos": [
+    {
+      "titulo": "Dictamen de cuerpo de concejales - suspension de habilitaciones de actividades de alto impacto",
+      "fecha": null,
+      "expediente": "Nº148",
+      "autoria": null,
+      "categoria": "Dictámenes de comisión",
+      "archivo": "biblioteca/docs/dictamen-de-cuerpo-de-concejales-suspension-de-habilitaciones-de-activ-4bf20611.pdf",
+      "bytes": 11798808,
+      "revision": [
+        "fecha",
+        "autoría",
+        "estado legislativo"
+      ]
+    }
+  ]
 }
