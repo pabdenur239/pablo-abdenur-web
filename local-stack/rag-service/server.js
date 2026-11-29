@@ -14,6 +14,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { pool } from './db.js';
 import { embed, chat, classify } from './ollama.js';
 import { sincronizar } from './sync-drive.js';
+import { respuestaVerificada } from './respuestas-verificadas.js';
 
 const PERFILES = [
   'vecino', 'comerciante', 'emprendedor', 'periodista', 'proveedor',
@@ -192,18 +193,26 @@ app.post('/asistente', async (req, res) => {
       [conversacion.id, mensaje],
     );
 
-    // 5. Buscar contexto oficial relevante (RAG) en la base local.
-    const queryEmbedding = await embed(mensaje, { signal: controller.signal });
-    const { rows: fragmentos } = await client.query(
-      'select documento_id, texto, similarity, metadata from buscar_fragmentos($1::vector, 5, 0.65)',
-      [JSON.stringify(queryEmbedding)],
-    );
+    // 5. Buscar contexto oficial relevante (RAG) en la base local, salvo que
+    //    el tema tenga una respuesta verificada (no pasa por el modelo).
+    const verificada = respuestaVerificada(mensaje);
+    let fragmentos = [];
+    if (!verificada) {
+      const queryEmbedding = await embed(mensaje, { signal: controller.signal });
+      ({ rows: fragmentos } = await client.query(
+        'select documento_id, texto, similarity, metadata from buscar_fragmentos($1::vector, 5, 0.65)',
+        [JSON.stringify(queryEmbedding)],
+      ));
+    }
 
     // 6. Responder solo con lo encontrado; si no hay nada, decirlo con honestidad
     //    usando exactamente esta frase (no una variante).
     let respuesta;
     let fuentes = [];
-    if (fragmentos.length > 0) {
+    if (verificada) {
+      respuesta = verificada.respuesta;
+      fuentes = [verificada.fuente];
+    } else if (fragmentos.length > 0) {
       // Se busca el título de cada documento ANTES de armar el contexto: un
       // fragmento puntual (por ejemplo, un párrafo de "considerando") puede
       // no repetir quién firma el documento, y el título sí lo dice (ver
