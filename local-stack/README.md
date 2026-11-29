@@ -71,7 +71,7 @@ widget ya deja de mostrar "en preparación" y conversa de verdad.
 ## 6. Indexar "SITIO WEB" (solo lectura)
 
 1. En Google Cloud, habilitar **Google Drive API**, crear una cuenta de servicio (sin roles) y descargar su clave JSON.
-2. Guardarla como `%USERPROFILE%\.secretos\pablo-abdenur\drive-sa.json` (fuera del repositorio).
+2. Guardarla como `%USERPROFILE%\.secrets\pablo-abdenur\drive-sa.json` (fuera del repositorio).
 3. Compartir "SITIO WEB" con el email de la cuenta de servicio, permiso **Lector**.
 4. En `local-stack/.env`, completar `DRIVE_SITIO_WEB_FOLDER_ID`.
 5. En la misma carpeta de secretos, `sync-token` contiene el token que usa n8n (credencial *Header Auth*, cabecera `x-sync-token`).

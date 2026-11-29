@@ -38,7 +38,7 @@ services:
       PORT: 3210
     volumes:
       # Credenciales fuera del repositorio y del sitio público, solo lectura.
-      - ${SECRETOS_DIR:-${USERPROFILE:-${HOME}}/.secretos/pablo-abdenur}:/run/secretos:ro
+      - ${SECRETOS_DIR:-${USERPROFILE:-${HOME}}/.secrets/pablo-abdenur}:/run/secretos:ro
       - extraccion_cache:/cache
     ports:
       - "127.0.0.1:3210:3210"
