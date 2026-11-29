@@ -31,7 +31,7 @@ export async function chat(systemPrompt, userPrompt, { signal } = {}) {
       model: CHAT_MODEL,
       stream: false,
       keep_alive: CHAT_KEEP_ALIVE,
-      options: { temperature: 0.2 },
+      options: { temperature: 0.2, num_predict: 180 },
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt },

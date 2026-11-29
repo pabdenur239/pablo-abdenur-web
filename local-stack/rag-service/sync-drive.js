@@ -30,10 +30,14 @@
 
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import { readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { pool } from './db.js';
 import { embed } from './ollama.js';
 import { evaluarPorNombre, evaluarPorContenido, ocultarDatosPersonales } from './filtros.js';
 import { extraerConCache, MIME_PDF, MIME_DOCX } from './extraer.js';
+import { publicarBiblioteca, CARPETA_PUBLICAR } from './publicar.js';
+import { SITIO_URL, parsearActividad, actualizarCatalogo } from './catalogo.js';
 
 const CHUNK_SIZE = 1200;
 const CHUNK_OVERLAP = 150;
@@ -88,7 +92,7 @@ async function listarCarpeta(token, folderId, ruta) {
   let pagina = '';
   do {
     const res = await fetch(
-      `https://www.googleapis.com/drive/v3/files?q='${folderId}'+in+parents+and+trashed=false&fields=nextPageToken,files(id,name,mimeType,md5Checksum,modifiedTime)&pageSize=1000${pagina}`,
+      `https://www.googleapis.com/drive/v3/files?q='${folderId}'+in+parents+and+trashed=false&fields=nextPageToken,files(id,name,mimeType,md5Checksum,modifiedTime,size)&pageSize=1000${pagina}`,
       { headers: { Authorization: `Bearer ${token}` } },
     );
     const data = await res.json();
@@ -197,7 +201,7 @@ export function derivarMetadata(rutaCarpeta) {
 // un arnés de pruebas que no pasa por la autenticación real de Google
 // (ver test/probar-indexacion.js) — el resultado es idéntico al de una
 // sincronización real, solo cambia de dónde sale el texto de cada archivo.
-export async function procesarArchivos(client, archivos, obtenerTexto) {
+export async function procesarArchivos(client, archivos, obtenerTexto, conservar = () => false) {
   const resultado = {
     revisados: 0, actualizados: 0, sinCambios: 0,
     excluidos: [], duplicados: [], eliminados: [], noSoportados: [], errores: [],
@@ -277,7 +281,7 @@ export async function procesarArchivos(client, archivos, obtenerTexto) {
           documentoId = rows[0].id;
         }
 
-        const metadata = derivarMetadata(file.ruta);
+        const metadata = file.metadata ?? derivarMetadata(file.ruta);
         const fragmentos = dividirEnFragmentos(texto);
         for (const fragmentoTexto of fragmentos) {
           const embedding = await embed(fragmentoTexto);
@@ -297,7 +301,7 @@ export async function procesarArchivos(client, archivos, obtenerTexto) {
     //    lectura para la cuenta de servicio): se eliminan del índice,
     //    junto con sus fragmentos (ON DELETE CASCADE).
     const { rows: indexados } = await client.query('select id, drive_file_id, titulo from documentos_indexados');
-    const idsAusentes = indexados.filter(d => !driveIdsVistos.includes(d.drive_file_id));
+    const idsAusentes = indexados.filter(d => !driveIdsVistos.includes(d.drive_file_id) && !conservar(d.drive_file_id));
     for (const doc of idsAusentes) {
       await client.query('delete from documentos_indexados where id = $1', [doc.id]);
       resultado.eliminados.push(doc.titulo);
@@ -319,6 +323,55 @@ export async function procesarArchivos(client, archivos, obtenerTexto) {
 
   return resultado;
 }
+
+async function descargarPublicable(token, file) {
+  const base = `https://www.googleapis.com/drive/v3/files/${file.id}`;
+  const res = await fetch(`${base}?alt=media`, { headers: { Authorization: `Bearer ${token}` } });
+  if (!res.ok) throw new Error(`Descarga falló (${res.status})`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function bajar(url) {
+  const res = await fetch(url, { cache: 'no-store' });
+  if (!res.ok) throw new Error(`${url}: ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+// Los PDF del sitio pesan: solo se descargan si cambió su versión (ETag) o si
+// todavía no se extrajo su texto.
+const CACHE_WEB = join(process.env.CACHE_DIR || '/tmp', 'web.json');
+
+async function documentosDelSitio() {
+  const html = (await bajar(`${SITIO_URL}/actividad-legislativa.html`)).toString('utf-8');
+  const conocidos = await readFile(CACHE_WEB, 'utf-8').then(JSON.parse).catch(() => ({}));
+  const lista = [];
+  for (const ficha of parsearActividad(html)) {
+    for (const ruta of ficha.pdfs) {
+      if (lista.some(d => d.id === `web:${ruta}`)) continue;
+      const url = `${SITIO_URL}/${ruta}`;
+      const cabecera = await fetch(url, { method: 'HEAD', cache: 'no-store' });
+      if (!cabecera.ok) throw new Error(`${url}: ${cabecera.status}`);
+      const version = `${cabecera.headers.get('etag')}|${cabecera.headers.get('content-length')}`;
+      // No se conservan los bytes: con muchos PDF grandes ocupan demasiada memoria.
+      if (conocidos[ruta]?.version !== version) {
+        conocidos[ruta] = { version, md5: crypto.createHash('md5').update(await bajar(url)).digest('hex') };
+      }
+      lista.push({
+        id: `web:${ruta}`, url, mimeType: MIME_PDF, ruta: 'Sitio web público',
+        name: `${ficha.titulo} (${ruta.split('/').pop()})`,
+        md5Checksum: conocidos[ruta].md5,
+        metadata: { tema: ficha.titulo, tipoDocumento: ficha.meta.join('; ') || null, estado: ficha.estado.join(' ') || null },
+      });
+    }
+  }
+  if (!lista.length) throw new Error('El sitio no enlaza ningún PDF.');
+  await writeFile(CACHE_WEB, JSON.stringify(conocidos));
+  return lista;
+}
+
+const textoDelSitio = file => extraerConCache(
+  { id: file.id, mimeType: file.mimeType, md5Checksum: file.md5Checksum },
+  () => bajar(file.url));
 
 let enCurso = false;
 
@@ -342,7 +395,34 @@ async function sincronizarAhora() {
     // Si la carpeta no está compartida con la cuenta de servicio, Drive
     // devuelve una lista vacía: sin este corte se borraría todo el índice.
     if (archivos.length === 0) throw new Error('La carpeta "SITIO WEB" no devolvió archivos: revisar el permiso de Lector. No se modificó el índice.');
-    return await procesarArchivos(client, archivos, file => extraerTexto(token, file));
+
+    // PDF que el sitio ya publica (por ejemplo, las ordenanzas impositivas).
+    let web = [];
+    let webDisponible = true;
+    try {
+      web = await documentosDelSitio();
+    } catch (error) {
+      console.error('Documentos del sitio no disponibles:', error.message);
+      webDisponible = false;
+    }
+
+    // Biblioteca automática (carpeta autorizada). Si falla, no cambia nada de lo publicado.
+    let biblioteca = { publicados: [], pendientes: [], retenidos: [], duplicados: [], retirados: [], aceptados: new Set(), error: null };
+    try {
+      biblioteca = await publicarBiblioteca(archivos, f => descargarPublicable(token, f),
+        new Map(web.map(w => [w.md5Checksum, w.name])));
+    } catch (error) {
+      console.error(error);
+      biblioteca.error = error.message;
+    }
+    const autorizados = archivos.filter(f => !`${f.ruta}/`.startsWith(`${CARPETA_PUBLICAR}/`) || biblioteca.aceptados.has(f.id));
+
+    const resultado = await procesarArchivos(client, [...autorizados, ...web],
+      file => (file.url ? textoDelSitio(file) : extraerTexto(token, file)),
+      id => (!webDisponible && id.startsWith('web:')) || Boolean(biblioteca.error));
+    const { aceptados, ...informe } = biblioteca;
+    await actualizarCatalogo();
+    return { ...resultado, biblioteca: informe };
   } finally {
     client.release();
   }

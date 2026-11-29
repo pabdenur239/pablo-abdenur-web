@@ -150,3 +150,26 @@ convierte usando el OCR propio de Google Drive, que es mejor, pero en
 documentos escaneados de baja calidad el texto extraído puede seguir
 teniendo errores. Conviene revisar a mano los primeros resultados antes
 de confiar plenamente en las respuestas basadas en esos documentos.
+
+## Respuestas del asistente y biblioteca automática
+
+**Respuestas.** `rag-service/catalogo.js` lee las páginas publicadas (y la
+biblioteca) cada 15 minutos y responde citando la ficha: autorías, votos y
+estados salen del documento publicado, sin modelo. El modelo local solo se usa
+para lo que no cubre ninguna ficha.
+
+**Publicar un documento.** Subirlo a `SITIO WEB/PUBLICAR EN LA WEB/<categoría>`
+(PDF o Word, hasta 40 MB). **Estar en la carpeta no alcanza:** Pablo lo autoriza
+en su equipo con `publicar/autorizar-documentos.ps1`, que fija el contenido
+exacto del archivo (si cambia, hay que autorizarlo de nuevo). Quitarlo de la
+carpeta lo retira del sitio. Para completar datos, escribirlos
+en el nombre: `Título 26-11-2026 - Autor Nombre Apellido (156).pdf`. Lo que no
+figure queda "pendiente de revisión"; el estado legislativo nunca se deduce.
+Se retienen borradores, archivos con DNI/CUIL, Word con control de cambios y
+archivos ilegibles.
+
+**Circuito.** 04:00 sincronización (n8n) → 04:45 tarea de Windows "Biblioteca
+pabloabdenur.com.ar" (`publicar/publicar-biblioteca.ps1`) → commit en `main`
+solo de `biblioteca/`. Registros en `%USERPROFILE%\.pablo-abdenur\`
+(`publicacion\registro.jsonl` y `registro-publicacion.log`). Requiere el equipo
+encendido, Docker en marcha y la sesión de Windows iniciada.

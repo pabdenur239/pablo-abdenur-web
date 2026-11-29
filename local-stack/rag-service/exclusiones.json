@@ -13,6 +13,8 @@
   "incluir": [],
   "_comentario_publicos": "Lista de permitidos: lo que no esté en carpetas_publicas ni en archivos_publicos NO se indexa. archivos_publicos compara el nombre del archivo (sin extensión, sin distinguir mayúsculas ni acentos). Agregar solo documentos públicos y sin datos personales.",
   "carpetas_publicas": [
+    "Sitio web público",
+    "SITIO WEB/PUBLICAR EN LA WEB",
     "SITIO WEB/1.Pedido de Comunicacion",
     "SITIO WEB/2.Pedido de Ordenanza (en conjunto)",
     "SITIO WEB/3.Proyectos de Ordenanzas (propios)/1. Presentados",

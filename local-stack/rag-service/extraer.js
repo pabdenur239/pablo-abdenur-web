@@ -7,13 +7,14 @@
 // de un archivo sin cambios en cada sincronización diaria.
 
 import { execFile } from 'node:child_process';
-import { mkdtemp, writeFile, readFile, readdir, rm, mkdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, rm, mkdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 
 const run = promisify(execFile);
-const OPCIONES = { maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000 };
+// Un solo hilo de OCR: limita memoria y CPU en un equipo compartido.
+const OPCIONES = { maxBuffer: 64 * 1024 * 1024, timeout: 10 * 60 * 1000, env: { ...process.env, OMP_THREAD_LIMIT: '1' } };
 const CACHE_DIR = process.env.CACHE_DIR || join(tmpdir(), 'cache-extraccion');
 const MINIMO_CARACTERES_POR_PAGINA = 100;
 
@@ -25,12 +26,16 @@ async function textoPdf(ruta, dir) {
   const paginas = Math.max(1, stdout.split('\f').length - 1);
   if (stdout.replace(/\s+/g, '').length >= paginas * MINIMO_CARACTERES_POR_PAGINA) return stdout;
 
-  await run('pdftoppm', ['-r', '200', '-gray', '-png', ruta, join(dir, 'p')], OPCIONES);
-  const imagenes = (await readdir(dir)).filter(n => n.endsWith('.png')).sort();
+  // De a una página: se dibuja, se lee y se borra antes de pasar a la siguiente.
+  const info = (await run('pdfinfo', [ruta], OPCIONES)).stdout;
+  const total = Number(info.match(/^Pages:\s+(\d+)/m)?.[1] ?? paginas);
+  const imagen = join(dir, 'pagina');
   let texto = '';
-  for (const imagen of imagenes) {
-    const ocr = await run('tesseract', [join(dir, imagen), 'stdout', '-l', 'spa'], OPCIONES);
+  for (let n = 1; n <= total; n++) {
+    await run('pdftoppm', ['-r', '200', '-gray', '-png', '-singlefile', '-f', String(n), '-l', String(n), ruta, imagen], OPCIONES);
+    const ocr = await run('tesseract', [`${imagen}.png`, 'stdout', '-l', 'spa'], OPCIONES);
     texto += `${ocr.stdout}\n`;
+    await rm(`${imagen}.png`, { force: true });
   }
   return texto;
 }
