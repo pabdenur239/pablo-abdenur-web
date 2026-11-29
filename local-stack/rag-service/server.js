@@ -9,9 +9,12 @@
 //   DATABASE_URL, OLLAMA_URL, OLLAMA_CHAT_MODEL, OLLAMA_EMBED_MODEL, PORT
 
 import express from 'express';
+import { readFileSync } from 'node:fs';
+import { timingSafeEqual } from 'node:crypto';
 import { pool } from './db.js';
 import { embed, chat, classify } from './ollama.js';
 import { sincronizar } from './sync-drive.js';
+import { responder, actualizarCatalogo, ES_SENSIBLE } from './catalogo.js';
 
 const PERFILES = [
   'vecino', 'comerciante', 'emprendedor', 'periodista', 'proveedor',
@@ -101,7 +104,49 @@ const MENSAJE_MAX_LENGTH = 2000;
 // toma entre 35 y 50 segundos; este valor deja margen para una consulta de
 // un visitante nuevo (que además clasifica el perfil) sin permitir una
 // espera indefinida si Ollama se cuelga.
-const TIMEOUT_ASISTENTE_MS = 90_000;
+const TIMEOUT_ASISTENTE_MS = 55_000;
+
+const SIN_DATO_VERIFICADO = 'No tengo información verificada para responder sobre autorías, votaciones o estados en ese tema. '
+  + 'Podés consultar la sección Actividad Legislativa del sitio o preguntarme por el número de ingreso u ordenanza.';
+
+// Búsqueda en los documentos indexados y redacción con el modelo local. Si el
+// modelo no llega a tiempo o afirma autorías, votos o estados, se devuelven
+// los documentos en lugar de su texto.
+async function responderConModelo(client, mensaje, signal) {
+  const embedding = await embed(mensaje, { signal });
+  const { rows: fragmentos } = await client.query(
+    'select documento_id, texto, similarity, metadata from buscar_fragmentos($1::vector, 3, 0.65)',
+    [JSON.stringify(embedding)],
+  );
+  if (!fragmentos.length) {
+    return { respuesta: 'Actualmente no dispongo de documentación oficial para responder esa consulta.', fuentes: [] };
+  }
+  const { rows: documentos } = await client.query(
+    'select id, titulo, ruta_carpeta from documentos_indexados where id = any($1::uuid[])',
+    [[...new Set(fragmentos.map(f => f.documento_id))]],
+  );
+  const porId = new Map(documentos.map(d => [d.id, d]));
+  const fuentes = fragmentos.map(f => ({
+    titulo: porId.get(f.documento_id)?.titulo,
+    rutaCarpeta: porId.get(f.documento_id)?.ruta_carpeta,
+    similitud: Number(f.similarity.toFixed(3)),
+  }));
+  const soloDocumentos = 'No puedo darte una respuesta precisa sobre eso. Estos documentos tratan el tema:\n'
+    + documentos.map(d => `• ${d.titulo}`).join('\n');
+  const contexto = fragmentos.map(f => {
+    const meta = f.metadata ?? {};
+    const nota = [porId.get(f.documento_id)?.titulo, meta.tipoDocumento, meta.estado].filter(Boolean).join('; ');
+    return `Documento: ${nota}\n${f.texto.slice(0, 900)}`;
+  }).join('\n\n');
+  try {
+    const texto = await chat(SYSTEM_PROMPT, `Contexto oficial disponible:\n\n${contexto}\n\nPregunta del visitante: ${mensaje}`, { signal });
+    const afirma = /aprobad|sancionad|vot(ó|aron|os)|autor(a|es|ía)?\b|vigente|rechazad|ratificad/i.test(texto);
+    return { respuesta: afirma ? soloDocumentos : texto, fuentes };
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    return { respuesta: soloDocumentos, fuentes };
+  }
+}
 
 const app = express();
 app.set('trust proxy', true);
@@ -161,13 +206,10 @@ app.post('/asistente', async (req, res) => {
       await client.query('update visitantes set ultima_interaccion = now() where id = $1', [visitante.id]);
     }
 
-    // 2. Si no eligió perfil en el selector, clasificarlo automáticamente
-    //    a partir del primer mensaje (respaldo, no método principal).
-    if (!visitante.perfil) {
-      const perfilDetectado = perfil ?? (await classify(PERFILES, mensaje, { signal: controller.signal }));
-      if (perfilDetectado) {
-        await client.query('update visitantes set perfil = $1 where id = $2', [perfilDetectado, visitante.id]);
-      }
+    // 2. Perfil: el elegido en el selector. La clasificación automática se
+    //    hace después de responder, para no demorar la respuesta.
+    if (!visitante.perfil && perfil) {
+      await client.query('update visitantes set perfil = $1 where id = $2', [perfil, visitante.id]);
     }
 
     // 3. Conversación: crear si es la primera vez.
@@ -190,67 +232,17 @@ app.post('/asistente', async (req, res) => {
       [conversacion.id, mensaje],
     );
 
-    // 5. Buscar contexto oficial relevante (RAG) en la base local.
-    const queryEmbedding = await embed(mensaje, { signal: controller.signal });
-    const { rows: fragmentos } = await client.query(
-      'select documento_id, texto, similarity, metadata from buscar_fragmentos($1::vector, 5, 0.65)',
-      [JSON.stringify(queryEmbedding)],
-    );
-
-    // 6. Responder solo con lo encontrado; si no hay nada, decirlo con honestidad
-    //    usando exactamente esta frase (no una variante).
+    // 5. Primero, el catálogo de documentos publicados (respuesta citada,
+    //    sin modelo). Si no cubre la pregunta, búsqueda en el índice.
     let respuesta;
     let fuentes = [];
-    if (fragmentos.length > 0) {
-      // Se busca el título de cada documento ANTES de armar el contexto: un
-      // fragmento puntual (por ejemplo, un párrafo de "considerando") puede
-      // no repetir quién firma el documento, y el título sí lo dice (ver
-      // Fase 5/6 de la corrección de retrieval — el modelo respondía "sin
-      // información" con contexto relevante porque no sabía a qué
-      // documento pertenecía el fragmento).
-      const documentoIds = [...new Set(fragmentos.map(f => f.documento_id))];
-      const { rows: documentos } = await client.query(
-        'select id, titulo, ruta_carpeta from documentos_indexados where id = any($1::uuid[])',
-        [documentoIds],
-      );
-      const tituloPorDocumento = new Map(documentos.map(d => [d.id, d.titulo]));
-
-      // El tipo/estado de un documento (por ejemplo, "proyecto de ordenanza
-      // no presentado") puede quedar en un fragmento distinto al que
-      // contiene la definición del tema. Se resume UNA sola vez por
-      // documento distinto, al principio del contexto — repetirlo en cada
-      // fragmento (probado en la batería de validación) hacía que el
-      // modelo lo tratara como ruido y lo omitiera de la respuesta.
-      const notasVistas = new Set();
-      const notas = [];
-      for (const f of fragmentos) {
-        const meta = f.metadata ?? {};
-        const titulo = tituloPorDocumento.get(f.documento_id);
-        const clave = f.documento_id;
-        if (notasVistas.has(clave)) continue;
-        notasVistas.add(clave);
-        const partes = [titulo ? `documento: ${titulo}` : null, meta.tema, meta.tipoDocumento, meta.estado ? `estado: ${meta.estado}` : null].filter(Boolean);
-        notas.push(`- ${partes.join('; ')}`);
-      }
-      const cuerpo = fragmentos.map((f, i) => `Fragmento ${i + 1}:\n${f.texto}`).join('\n\n');
-      const contexto = notas.length > 0
-        ? `Notas sobre los documentos citados a continuación:\n${notas.join('\n')}\n\n${cuerpo}`
-        : cuerpo;
-      respuesta = await chat(
-        SYSTEM_PROMPT,
-        `Contexto oficial disponible:\n\n${contexto}\n\nPregunta del visitante: ${mensaje}`,
-        { signal: controller.signal },
-      );
-
-      // Referencia interna a los documentos usados, para poder mostrar la
-      // fuente al visitante en una fase futura. No se expone todavía en
-      // el widget.
-      fuentes = fragmentos.map(f => {
-        const doc = documentos.find(d => d.id === f.documento_id);
-        return { titulo: doc?.titulo, rutaCarpeta: doc?.ruta_carpeta, similitud: Number(f.similarity.toFixed(3)) };
-      });
+    const catalogada = responder(mensaje);
+    if (catalogada) {
+      ({ respuesta, fuentes } = catalogada);
+    } else if (ES_SENSIBLE(mensaje)) {
+      respuesta = SIN_DATO_VERIFICADO;
     } else {
-      respuesta = 'Actualmente no dispongo de documentación oficial para responder esa consulta.';
+      ({ respuesta, fuentes } = await responderConModelo(client, mensaje, controller.signal));
     }
 
     await client.query(
@@ -259,6 +251,13 @@ app.post('/asistente', async (req, res) => {
     );
 
     res.json({ respuesta, visitanteId: visitante.id, conversacionId: conversacion.id, fuentes });
+
+    // Solo cuando el modelo no se usó para responder, para no competir por CPU.
+    if (!visitante.perfil && !perfil && catalogada) {
+      classify(PERFILES, mensaje, { signal: AbortSignal.timeout(60_000) })
+        .then(p => p && pool.query('update visitantes set perfil = $1 where id = $2', [p, visitante.id]))
+        .catch(() => {});
+    }
   } catch (error) {
     if (error.name === 'AbortError') {
       res.status(504).json({ error: 'El asistente tardó más de lo esperado. Podés reintentar la consulta.' });
@@ -279,8 +278,24 @@ process.on('unhandledRejection', error => console.error('unhandledRejection:', e
 // explícitamente: sincronizar Drive es una operación pesada que solo debe
 // dispararse desde la propia red local (n8n), nunca desde Internet.
 const IPS_LOCALES = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
+// n8n llega desde la red interna de Docker (no es 127.0.0.1) y se identifica
+// con un token guardado fuera del repositorio. Todo lo que entra por el túnel
+// público se rechaza aunque traiga token.
+function tokenValido(req) {
+  let esperado = '';
+  try {
+    esperado = readFileSync(process.env.SYNC_TOKEN_FILE, 'utf-8').trim();
+  } catch {
+    return false;
+  }
+  const recibido = Buffer.from(req.get('x-sync-token') ?? '');
+  return esperado.length >= 32 && recibido.length === Buffer.byteLength(esperado)
+    && timingSafeEqual(recibido, Buffer.from(esperado));
+}
+
 app.post('/sync-drive', async (req, res) => {
-  if (!IPS_LOCALES.has(req.ip)) {
+  const porInternet = req.get('cf-connecting-ip') || req.get('cf-ray');
+  if (porInternet || !(IPS_LOCALES.has(req.ip) || tokenValido(req))) {
     return res.status(403).json({ error: 'No disponible desde esta red.' });
   }
   try {
@@ -294,3 +309,6 @@ app.post('/sync-drive', async (req, res) => {
 
 const port = process.env.PORT || 3210;
 app.listen(port, () => console.log(`rag-service escuchando en :${port}`));
+
+actualizarCatalogo().then(n => console.log(`catálogo: ${n} registros`));
+setInterval(actualizarCatalogo, 15 * 60_000).unref();

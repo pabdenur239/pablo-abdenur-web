@@ -68,18 +68,17 @@ Copiar esa URL como valor de `ASISTENTE_ENDPOINT` al principio de
 `js/asistente.js` (en la raíz del repositorio, no acá). Con eso el
 widget ya deja de mostrar "en preparación" y conversa de verdad.
 
-## 6. Indexar "SITIO WEB" (para que el asistente tenga qué responder)
+## 6. Indexar "SITIO WEB" (solo lectura)
 
-Hace falta una cuenta de servicio de Google, gratuita, de solo lectura:
+1. En Google Cloud, habilitar **Google Drive API**, crear una cuenta de servicio (sin roles) y descargar su clave JSON.
+2. Guardarla como `%USERPROFILE%\.secrets\pablo-abdenur\drive-sa.json` (fuera del repositorio).
+3. Compartir "SITIO WEB" con el email de la cuenta de servicio, permiso **Lector**.
+4. En `local-stack/.env`, completar `DRIVE_SITIO_WEB_FOLDER_ID`.
+5. En la misma carpeta de secretos, `sync-token` contiene el token que usa n8n (credencial *Header Auth*, cabecera `x-sync-token`).
 
-1. En [Google Cloud Console](https://console.cloud.google.com), crear un proyecto y habilitar la **Google Drive API** (sin costo).
-2. Crear una **cuenta de servicio** y descargar su clave en JSON.
-3. En Google Drive, compartir la carpeta "SITIO WEB" con el email de esa cuenta de servicio (termina en `...gserviceaccount.com`), permiso **Lector**.
-4. Completar en `local-stack/.env`:
-   - `GOOGLE_SERVICE_ACCOUNT_JSON`: el contenido completo del JSON descargado.
-   - `DRIVE_SITIO_WEB_FOLDER_ID`: el ID de la carpeta (la parte de la URL después de `folders/`).
-5. `docker compose up -d --build rag-service` para que tome las variables nuevas.
-6. Disparar la primera sincronización a mano: en n8n, abrir el workflow "Secretario Virtual — Sincronización documental" y ejecutarlo una vez manualmente ("Execute workflow"). Después corre solo, todos los días a las 4:00.
+La sincronización corre todos los días a las 4:00. Solo indexa lo permitido en
+`rag-service/exclusiones.json` (`carpetas_publicas` y `archivos_publicos`); los PDF y Word se leen
+localmente, sin crear ni modificar nada en Drive.
 
 ## Probar todo localmente sin Docker (solo el widget)
 
@@ -151,3 +150,26 @@ convierte usando el OCR propio de Google Drive, que es mejor, pero en
 documentos escaneados de baja calidad el texto extraído puede seguir
 teniendo errores. Conviene revisar a mano los primeros resultados antes
 de confiar plenamente en las respuestas basadas en esos documentos.
+
+## Respuestas del asistente y biblioteca automática
+
+**Respuestas.** `rag-service/catalogo.js` lee las páginas publicadas (y la
+biblioteca) cada 15 minutos y responde citando la ficha: autorías, votos y
+estados salen del documento publicado, sin modelo. El modelo local solo se usa
+para lo que no cubre ninguna ficha.
+
+**Publicar un documento.** Subirlo a `SITIO WEB/PUBLICAR EN LA WEB/<categoría>`
+(PDF o Word, hasta 40 MB). **Estar en la carpeta no alcanza:** Pablo lo autoriza
+en su equipo con `publicar/autorizar-documentos.ps1`, que fija el contenido
+exacto del archivo (si cambia, hay que autorizarlo de nuevo). Quitarlo de la
+carpeta lo retira del sitio. Para completar datos, escribirlos
+en el nombre: `Título 26-11-2026 - Autor Nombre Apellido (156).pdf`. Lo que no
+figure queda "pendiente de revisión"; el estado legislativo nunca se deduce.
+Se retienen borradores, archivos con DNI/CUIL, Word con control de cambios y
+archivos ilegibles.
+
+**Circuito.** 04:00 sincronización (n8n) → 04:45 tarea de Windows "Biblioteca
+pabloabdenur.com.ar" (`publicar/publicar-biblioteca.ps1`) → commit en `main`
+solo de `biblioteca/`. Registros en `%USERPROFILE%\.pablo-abdenur\`
+(`publicacion\registro.jsonl` y `registro-publicacion.log`). Requiere el equipo
+encendido, Docker en marcha y la sesión de Windows iniciada.

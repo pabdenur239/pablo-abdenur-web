@@ -23,6 +23,8 @@ services:
   rag-service:
     build: ./rag-service
     restart: unless-stopped
+    # Tope para que el OCR no deje sin memoria al resto del equipo.
+    mem_limit: 1536m
     depends_on:
       - postgres
       - ollama
@@ -31,9 +33,21 @@ services:
       OLLAMA_URL: http://ollama:11434
       OLLAMA_CHAT_MODEL: ${OLLAMA_CHAT_MODEL:-llama3.2}
       OLLAMA_EMBED_MODEL: ${OLLAMA_EMBED_MODEL:-nomic-embed-text}
-      GOOGLE_SERVICE_ACCOUNT_JSON: ${GOOGLE_SERVICE_ACCOUNT_JSON:-}
+      GOOGLE_SERVICE_ACCOUNT_FILE: /run/secretos/drive-sa.json
+      SYNC_TOKEN_FILE: /run/secretos/sync-token
+      CACHE_DIR: /cache
+      PUBLICACION_DIR: /publicacion
+      AUTORIZADOS_FILE: /autorizacion/autorizados.json
       DRIVE_SITIO_WEB_FOLDER_ID: ${DRIVE_SITIO_WEB_FOLDER_ID:-}
       PORT: 3210
+    volumes:
+      # Credenciales fuera del repositorio y del sitio público, solo lectura.
+      - ${SECRETOS_DIR:-${USERPROFILE:-${HOME}}/.secrets/pablo-abdenur}:/run/secretos:ro
+      - extraccion_cache:/cache
+      # Salida de la biblioteca automática; la sube publicar-biblioteca.ps1.
+      - ${PUBLICACION_HOST_DIR:-${USERPROFILE:-${HOME}}/.pablo-abdenur/publicacion}:/publicacion
+      # Autorizaciones de publicación: solo las escribe autorizar-documentos.ps1.
+      - ${AUTORIZACION_HOST_DIR:-${USERPROFILE:-${HOME}}/.pablo-abdenur/autorizacion}:/autorizacion:ro
     ports:
       - "127.0.0.1:3210:3210"
 
@@ -55,3 +69,4 @@ volumes:
   postgres_data:
   ollama_data:
   n8n_data:
+  extraccion_cache:
