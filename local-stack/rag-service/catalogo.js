@@ -196,7 +196,7 @@ export function responder(mensaje, lista = registros) {
     return { respuesta: partes.join('\n\n'), fuentes: [{ titulo: 'PRODECOM', rutaCarpeta: seccion?.url ?? estado.url, similitud: 1 }] };
   }
 
-  if (/53[.\s]?728|nocturn|boliche|bailable/.test(t) && !/laboral/.test(t)) {
+  if (/53[.\s]?728|actividad(es)? nocturn|boliche|bailable/.test(t) && !/laboral/.test(t)) {
     const grupo = actividad.filter(r => r.grupo === 'decreto-053728' || r.ancla === 'dictamen-148');
     const orden = r => (/^Resultado/.test(r.titulo) ? 0 : /^Decreto/.test(r.titulo) ? 1 : /^Dictamen/.test(r.titulo) ? 2 : 3);
     if (grupo.length) return armar(grupo.sort((a, b) => orden(a) - orden(b)).slice(0, /proyecto de ordenanza|ejecutivo remiti/.test(t) ? 4 : 3));
@@ -276,3 +276,44 @@ Documento para consultar y descargar: ${archivos.map(r => r.url).join(' ')}`;
 // no se le pide al modelo que las deduzca.
 export const ES_SENSIBLE = mensaje => /autor|quien (presento|firmo|voto|impulso)|\bvot|aprob|aprueb|rechaz|sancion|ratific|vigente|vigencia|derog|estado de/
   .test(normalizar(mensaje));
+
+// ---------- Citas textuales ----------
+// Cuando ninguna ficha cubre la pregunta no se redacta nada: se copia el
+// pasaje de un documento autorizado que contiene los términos consultados.
+
+const ANCHO_CITA = 350;
+
+function pasaje(texto, claves) {
+  const limpio = texto.normalize('NFC').replace(/\s+/g, ' ').trim();
+  const halladas = [...limpio.matchAll(/[\p{L}\p{N}]+/gu)]
+    .map(m => ({ i: m.index, raiz: normalizar(m[0]).slice(0, 5) }))
+    .filter(p => claves.includes(p.raiz));
+  let mejor = { cubiertas: 0, i: 0 };
+  for (const { i } of halladas) {
+    const cubiertas = new Set(halladas.filter(p => p.i >= i && p.i < i + ANCHO_CITA - 60).map(p => p.raiz)).size;
+    if (cubiertas > mejor.cubiertas) mejor = { cubiertas, i };
+  }
+  const desde = Math.max(0, mejor.i - 60);
+  const cita = limpio.slice(desde, desde + ANCHO_CITA).trim();
+  return { cubiertas: mejor.cubiertas, cita: `${desde ? '…' : ''}${cita}${desde + ANCHO_CITA < limpio.length ? '…' : ''}` };
+}
+
+// `fragmentos`: [{ titulo, texto, estado }]. Devuelve null si no hay respaldo suficiente.
+export function citarDocumentos(mensaje, fragmentos) {
+  const claves = raices(mensaje);
+  if (!claves.length) return null;
+  const minimo = claves.length <= 2 ? claves.length : Math.ceil(claves.length * 0.6);
+  const citas = [];
+  for (const f of fragmentos) {
+    const { cubiertas, cita } = pasaje(f.texto, claves);
+    if (cubiertas >= minimo && !citas.some(c => c.titulo === f.titulo)) citas.push({ titulo: f.titulo, cita, estado: f.estado });
+    if (citas.length === 2) break;
+  }
+  if (!citas.length) return null;
+  const intro = 'No tengo una respuesta verificada para esa pregunta. Estas son citas textuales de documentos autorizados '
+    + 'que mencionan los términos consultados (lectura automática: puede contener errores). Una cita no confirma que la norma o los importes estén vigentes.';
+  return {
+    respuesta: [intro, ...citas.map(c => `${c.titulo}:\n${c.estado ? `${c.estado}\n` : ''}«${c.cita}»`)].join('\n\n'),
+    titulos: citas.map(c => c.titulo),
+  };
+}

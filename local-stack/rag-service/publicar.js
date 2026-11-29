@@ -2,8 +2,8 @@
 // y deja en PUBLICACION_DIR los archivos y el manifiesto que el script del
 // equipo (publicar-biblioteca.ps1) sube al sitio.
 // Estar en la carpeta NO alcanza (otras cuentas pueden escribir en ella): solo
-// se publica un archivo cuyo contenido exacto (md5) autorizó Pablo Abdenur en
-// AUTORIZADOS_FILE, un archivo de su equipo montado en solo lectura.
+// se publica un archivo cuyo contenido exacto (md5) autorizó Pablo Abdenur
+// (ver autorizacion.js).
 // Además se retiene lo que parezca privado, borrador o ilegible.
 //
 // Título, fecha, expediente y autoría salen solo de datos explícitos del
@@ -20,17 +20,6 @@ import { extraerConCache, MIME_PDF, MIME_DOCX } from './extraer.js';
 
 const run = promisify(execFile);
 const DIR = process.env.PUBLICACION_DIR || '';
-const AUTORIZADOS = process.env.AUTORIZADOS_FILE || '';
-
-// Sin archivo (o ilegible) no hay nada autorizado.
-async function leerAutorizados() {
-  try {
-    const datos = JSON.parse((await readFile(AUTORIZADOS, 'utf-8')).replace(/^\uFEFF/, ''));
-    return new Set((datos.documentos ?? []).map(d => String(d.md5).toLowerCase()));
-  } catch {
-    return new Set();
-  }
-}
 export const CARPETA_PUBLICAR = 'SITIO WEB/PUBLICAR EN LA WEB';
 const MAXIMO_BYTES = 40 * 1024 * 1024;
 
@@ -86,15 +75,13 @@ const slug = s => normalizar(s).replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, ''
 
 // `descargar(file)` devuelve los bytes (los documentos de Google se exportan a
 // PDF). `yaPublicados` son los md5 de los PDF que el sitio ya ofrece.
-export async function publicarBiblioteca(archivos, descargar, yaPublicados = new Map()) {
-  const resultado = { publicados: [], pendientes: [], retenidos: [], duplicados: [], retirados: [], aceptados: new Set() };
+export async function publicarBiblioteca(archivos, descargar, autorizacion, yaPublicados = new Map()) {
+  const resultado = { publicados: [], pendientes: [], rechazados: [], retenidos: [], duplicados: [], retirados: [], porAutorizar: [], aceptados: new Set() };
   if (!DIR) return resultado;
   const candidatos = archivos.filter(f => `${f.ruta}/`.startsWith(`${CARPETA_PUBLICAR}/`));
   await mkdir(join(DIR, 'docs'), { recursive: true });
   const documentos = [];
   const vistos = new Map();
-  const autorizados = await leerAutorizados();
-  const porAutorizar = [];
   const anteriores = await readFile(join(DIR, 'documentos.json'), 'utf-8').then(JSON.parse).catch(() => ({ documentos: [] }));
 
   for (const file of candidatos.sort((a, b) => `${a.ruta}/${a.name}`.localeCompare(`${b.ruta}/${b.name}`))) {
@@ -123,8 +110,9 @@ export async function publicarBiblioteca(archivos, descargar, yaPublicados = new
       if (mimeType === MIME_DOCX && await docxConRevisiones(bytes)) { retener('El Word tiene comentarios o control de cambios.'); continue; }
 
       const datos = leerMetadatos(file.name, texto);
-      if (!autorizados.has(md5)) {
-        porAutorizar.push({ md5, nombre, categoria, titulo: datos.titulo });
+      if (autorizacion.rechazados.has(md5)) { resultado.rechazados.push(nombre); continue; }
+      if (!autorizacion.web.has(md5)) {
+        resultado.porAutorizar.push({ md5, id: file.id, nombre, categoria });
         resultado.pendientes.push(nombre);
         continue;
       }
@@ -150,10 +138,9 @@ export async function publicarBiblioteca(archivos, descargar, yaPublicados = new
   }
   await writeFile(join(DIR, 'documentos.tmp'), `${JSON.stringify({ documentos }, null, 2)}\n`);
   await rename(join(DIR, 'documentos.tmp'), join(DIR, 'documentos.json'));
-  await writeFile(join(DIR, 'pendientes.json'), `${JSON.stringify({ documentos: porAutorizar }, null, 2)}\n`);
   await appendFile(join(DIR, 'registro.jsonl'), `${JSON.stringify({
     fecha: new Date().toISOString(), publicados: resultado.publicados, pendientes: resultado.pendientes, retenidos: resultado.retenidos,
-    duplicados: resultado.duplicados, retirados: resultado.retirados,
+    duplicados: resultado.duplicados, retirados: resultado.retirados, rechazados: resultado.rechazados,
   })}\n`);
   return resultado;
 }

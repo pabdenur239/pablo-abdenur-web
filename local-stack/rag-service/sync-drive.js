@@ -30,7 +30,7 @@
 
 import crypto from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { readFile, writeFile } from 'node:fs/promises';
+import { readFile, writeFile, rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { pool } from './db.js';
 import { embed } from './ollama.js';
@@ -38,6 +38,7 @@ import { evaluarPorNombre, evaluarPorContenido, ocultarDatosPersonales } from '.
 import { extraerConCache, MIME_PDF, MIME_DOCX } from './extraer.js';
 import { publicarBiblioteca, CARPETA_PUBLICAR } from './publicar.js';
 import { SITIO_URL, parsearActividad, actualizarCatalogo } from './catalogo.js';
+import { leerAutorizacion, filtrarParaAsistente, md5 } from './autorizacion.js';
 
 const CHUNK_SIZE = 1200;
 const CHUNK_OVERLAP = 150;
@@ -126,7 +127,10 @@ async function extraerTexto(token, file) {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (!res.ok) throw new Error(`Descarga falló (${res.status})`);
-      return Buffer.from(await res.arrayBuffer());
+      const bytes = Buffer.from(await res.arrayBuffer());
+      // Si cambió después del listado, no es la versión autorizada.
+      if (file.md5Checksum && md5(bytes) !== file.md5Checksum) throw new Error('El archivo cambió durante la sincronización.');
+      return bytes;
     });
   }
 
@@ -386,6 +390,7 @@ export async function sincronizar() {
 }
 
 async function sincronizarAhora() {
+  const autorizacion = await leerAutorizacion();
   const client = await pool.connect();
   try {
     const token = await googleAccessToken();
@@ -407,22 +412,37 @@ async function sincronizarAhora() {
     }
 
     // Biblioteca automática (carpeta autorizada). Si falla, no cambia nada de lo publicado.
-    let biblioteca = { publicados: [], pendientes: [], retenidos: [], duplicados: [], retirados: [], aceptados: new Set(), error: null };
+    let biblioteca = { publicados: [], pendientes: [], rechazados: [], retenidos: [], duplicados: [], retirados: [], porAutorizar: [], aceptados: new Set(), error: null };
     try {
-      biblioteca = await publicarBiblioteca(archivos, f => descargarPublicable(token, f),
+      biblioteca = await publicarBiblioteca(archivos, f => descargarPublicable(token, f), autorizacion,
         new Map(web.map(w => [w.md5Checksum, w.name])));
     } catch (error) {
       console.error(error);
       biblioteca.error = error.message;
     }
-    const autorizados = archivos.filter(f => !`${f.ruta}/`.startsWith(`${CARPETA_PUBLICAR}/`) || biblioteca.aceptados.has(f.id));
+    const asistente = await filtrarParaAsistente([...archivos, ...web], {
+      autorizacion, carpetaPublicar: CARPETA_PUBLICAR, aceptados: biblioteca.aceptados,
+      exportarDocumento: f => extraerTexto(token, f),
+    });
 
-    const resultado = await procesarArchivos(client, [...autorizados, ...web],
-      file => (file.url ? textoDelSitio(file) : extraerTexto(token, file)),
+    const resultado = await procesarArchivos(client, asistente.permitidos,
+      file => file.texto ?? (file.url ? textoDelSitio(file) : extraerTexto(token, file)),
       id => (!webDisponible && id.startsWith('web:')) || Boolean(biblioteca.error));
-    const { aceptados, ...informe } = biblioteca;
+    resultado.errores.push(...asistente.errores);
+    const { aceptados, porAutorizar, ...informe } = biblioteca;
+    // Lista única de lo que espera la decisión de Pablo. Si algo falló, se conserva la anterior.
+    const porDecidir = [...porAutorizar, ...asistente.pendientes];
+    const dir = process.env.PUBLICACION_DIR;
+    if (dir && !biblioteca.error && !asistente.errores.length) {
+      await writeFile(join(dir, 'pendientes.tmp'), `${JSON.stringify({ documentos: porDecidir }, null, 2)}\n`);
+      await rename(join(dir, 'pendientes.tmp'), join(dir, 'pendientes.json'));
+    }
     await actualizarCatalogo();
-    return { ...resultado, biblioteca: informe };
+    return {
+      ...resultado, biblioteca: informe,
+      pendientesDeAutorizacion: porDecidir.map(d => d.nombre),
+      rechazadosPorPablo: asistente.rechazados,
+    };
   } finally {
     client.release();
   }

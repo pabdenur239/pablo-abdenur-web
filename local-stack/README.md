@@ -155,18 +155,33 @@ de confiar plenamente en las respuestas basadas en esos documentos.
 
 **Respuestas.** `rag-service/catalogo.js` lee las páginas publicadas (y la
 biblioteca) cada 15 minutos y responde citando la ficha: autorías, votos y
-estados salen del documento publicado, sin modelo. El modelo local solo se usa
-para lo que no cubre ninguna ficha.
+estados salen del documento publicado. Si ninguna ficha cubre la pregunta, se
+copian pasajes textuales de documentos autorizados que contengan los términos
+consultados; si no los hay, informa que no tiene información verificada. El
+modelo local no redacta respuestas.
 
-**Publicar un documento.** Subirlo a `SITIO WEB/PUBLICAR EN LA WEB/<categoría>`
-(PDF o Word, hasta 40 MB). **Estar en la carpeta no alcanza:** Pablo lo autoriza
-en su equipo con `publicar/autorizar-documentos.ps1`, que fija el contenido
-exacto del archivo (si cambia, hay que autorizarlo de nuevo). Quitarlo de la
-carpeta lo retira del sitio. Para completar datos, escribirlos
-en el nombre: `Título 26-11-2026 - Autor Nombre Apellido (156).pdf`. Lo que no
-figure queda "pendiente de revisión"; el estado legislativo nunca se deduce.
-Se retienen borradores, archivos con DNI/CUIL, Word con control de cambios y
-archivos ilegibles.
+**Autorización (web y asistente).** Un documento nuevo o modificado en Drive no
+se publica ni se indexa hasta que Pablo lo autoriza en su equipo. La decisión
+vale para el contenido exacto (md5) y queda en
+`%USERPROFILE%\.pablo-abdenur\autorizacion\autorizados.json`. Las entradas con
+`"uso": "asistente"` son los documentos que el asistente ya usaba al incorporar
+el control: no habilitan publicación web. Los PDF ya publicados en el sitio se
+indexan sin autorización aparte.
+
+**Incorporar un documento.**
+
+1. Subirlo a Drive: `SITIO WEB/PUBLICAR EN LA WEB/<categoría>` (PDF o Word,
+   hasta 40 MB) para que salga en la web y lo use el asistente.
+2. Doble clic en **Autorizar documentos** (`publicar/Autorizar documentos.cmd`)
+   y elegir `1`.
+3. Abrir el enlace, leer y responder `s` (autorizar), `r` (rechazar) o Enter.
+
+La opción `2` retira un documento autorizado y la `3` vuelve a considerar uno
+rechazado. Quitarlo de Drive también lo retira. Para completar datos,
+escribirlos en el nombre: `Título 26-11-2026 - Autor Nombre Apellido
+(156).pdf`. Lo que no figure queda "pendiente de revisión"; el estado
+legislativo nunca se deduce. Se retienen borradores, archivos con DNI/CUIL,
+Word con control de cambios y archivos ilegibles.
 
 **Circuito.** 04:00 sincronización (n8n) → 04:45 tarea de Windows "Biblioteca
 pabloabdenur.com.ar" (`publicar/publicar-biblioteca.ps1`) → commit en `main`

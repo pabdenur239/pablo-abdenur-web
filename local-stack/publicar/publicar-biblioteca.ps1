@@ -3,13 +3,16 @@
 # Windows. Trabaja sobre un clon propio (no toca la copia de trabajo), solo
 # puede modificar la carpeta biblioteca/ de la rama main y solo sube archivos
 # autorizados con autorizar-documentos.ps1.
-param([switch]$Sincronizar)
+#   -Base y -Origen son para pruebas.
+param(
+  [switch]$Sincronizar,
+  [string]$Base = (Join-Path $env:USERPROFILE '.pablo-abdenur'),
+  [string]$Origen = 'https://github.com/pabdenur239/pablo-abdenur-web.git'
+)
 $ErrorActionPreference = 'Stop'
-$base = Join-Path $env:USERPROFILE '.pablo-abdenur'
 $salida = Join-Path $base 'publicacion'
 $clon = Join-Path $base 'repo-publicacion'
 $registro = Join-Path $base 'registro-publicacion.log'
-$origen = 'https://github.com/pabdenur239/pablo-abdenur-web.git'
 $autorizadosArchivo = Join-Path $base 'autorizacion\autorizados.json'
 $env:GIT_TERMINAL_PROMPT = '0'
 $env:GCM_INTERACTIVE = 'never'
@@ -50,7 +53,11 @@ try {
   # Segunda comprobación, fuera del servicio: cada archivo debe estar autorizado.
   $autorizados = @()
   if (Test-Path $autorizadosArchivo) {
-    $autorizados = @((Get-Content $autorizadosArchivo -Raw -Encoding utf8 | ConvertFrom-Json).documentos | ForEach-Object { "$($_.md5)".ToLower() })
+    $lista = Get-Content $autorizadosArchivo -Raw -Encoding utf8 | ConvertFrom-Json
+    $rechazados = @($lista.rechazados | Where-Object { $_ } | ForEach-Object { "$($_.md5)".ToLower() })
+    # Las entradas limitadas al asistente no habilitan la publicación en la web.
+    $autorizados = @($lista.documentos | Where-Object { $_ -and $_.uso -ne 'asistente' } |
+      ForEach-Object { "$($_.md5)".ToLower() } | Where-Object { $rechazados -notcontains $_ })
   }
   foreach ($d in $documentos) {
     if ($d.archivo -cnotmatch '^biblioteca/docs/[a-z0-9-]+-[0-9a-f]{8}\.(pdf|docx)$') { throw "Ruta no permitida: $($d.archivo)" }
@@ -62,7 +69,7 @@ try {
 
   if (-not (Test-Path (Join-Path $clon '.git'))) {
     $ErrorActionPreference = 'Continue'
-    git clone --quiet --branch main $origen $clon 2>&1 | Out-Null
+    git clone --quiet --branch main $Origen $clon 2>&1 | Out-Null
     $ErrorActionPreference = 'Stop'
     if (-not (Test-Path (Join-Path $clon '.git'))) { throw 'No se pudo clonar el repositorio.' }
     Invoke-Git config user.name 'Biblioteca automatica' | Out-Null
